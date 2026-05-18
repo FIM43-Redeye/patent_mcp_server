@@ -579,7 +579,12 @@ async def ppubs_download_patent_pdf(patent_number: str) -> Dict[str, Any]:
         return search_result
 
     patent = search_result["patent"]
-    return await ppubs_client.download_image(patent[Fields.GUID], patent[Fields.TYPE])
+    return await ppubs_client.download_image(
+        patent[Fields.GUID],
+        patent[Fields.IMAGE_LOCATION],
+        patent[Fields.PAGE_COUNT],
+        patent[Fields.TYPE],
+    )
 
 
 # =====================================================================
