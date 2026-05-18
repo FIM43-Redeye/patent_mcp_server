@@ -437,11 +437,19 @@ async def ppubs_search_patents(
     (PPUBS updates daily vs PatentsView periodic updates).
 
     Args:
-        query: Search query using USPTO syntax. Examples:
-               - "machine learning" - searches all fields
-               - TTL/"neural network" - title contains phrase
-               - IN/Smith AND AN/IBM - inventor Smith, assignee IBM
-               - CPC/G06N3/08 - CPC classification
+        query: Search query in USPTO PPUBS "BRS" syntax, where a field is
+               named by a dot-suffix AFTER the term (NOT a slash prefix).
+               Examples (verified against the live API):
+               - machine learning - bare terms search all fields
+               - "neural network".ti. - title contains the phrase
+               - Smith.in. AND IBM.as. - inventor Smith, applicant IBM
+               - G06N3/08.cpc. - CPC classification
+               - ("9876543").pn. - by patent number
+               Common field suffixes: .ti. title, .ab. abstract,
+               .clm. claims, .in. inventor, .as. applicant/assignee,
+               .pn. patent number, .cpc. CPC class. Combine with
+               AND / OR / NOT. NOTE: the old slash-prefix forms
+               (TTL/, IN/, CPC/) return HTTP 500 and must not be used.
         offset: Starting position for pagination (default: 0)
         limit: Maximum results to return (default: 100, max: 500)
         sort: Sort order (default: "date_publ desc")
