@@ -901,9 +901,12 @@ async def odp_search_datasets(
         offset: Starting position (default: 0)
         limit: Max results (default: 25)
     """
-    params = {"start": offset, "rows": limit}
+    # ODP indexes this endpoint on q/offset/limit. The previous
+    # searchText/start/rows names were silently dropped, so every call
+    # returned the entire unfiltered product catalogue.
+    params: Dict[str, Any] = {"offset": offset, "limit": limit}
     if query:
-        params["searchText"] = query
+        params["q"] = query
 
     query_string = api_client.build_query_string(params)
     url = f"{config.API_BASE_URL}/api/v1/datasets/products/search?{query_string}"

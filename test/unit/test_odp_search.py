@@ -4,7 +4,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from patent_mcp_server.patents import odp_search_applications
+from patent_mcp_server.patents import (
+    odp_search_applications,
+    odp_search_datasets,
+)
 
 
 def _fake_upstream_response(num_records: int) -> dict:
@@ -146,3 +149,23 @@ async def test_search_maps_identifier_filters_to_correct_fields():
     assert by_name["applicationNumberText"] == ["14412875"]
     assert by_name["applicationMetaData.patentNumber"] == ["9876543"]
     assert by_name["applicationMetaData.inventorBag.inventorNameText"] == ["Smith"]
+
+
+@pytest.mark.unit
+async def test_search_datasets_uses_correct_param_names():
+    """ODP bulk-data product search indexes on q/offset/limit.
+
+    The old searchText/start/rows names are silently ignored by ODP, so
+    every call returned the entire unfiltered product catalogue.
+    """
+    mock = AsyncMock(return_value={"count": 0})
+    with patch("patent_mcp_server.patents.api_client.make_request", new=mock):
+        await odp_search_datasets(query="patent assignment", offset=5, limit=3)
+
+    url = mock.call_args.args[0]
+    assert "q=patent" in url
+    assert "offset=5" in url
+    assert "limit=3" in url
+    assert "searchText" not in url
+    assert "start=" not in url
+    assert "rows=" not in url
