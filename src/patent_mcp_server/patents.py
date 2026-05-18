@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from patent_mcp_server.config import config
 from patent_mcp_server.constants import (
-    Sources, Fields, Defaults, PatentsViewEndpoints
+    Sources, Fields, Defaults, PatentsViewEndpoints, HTTPMethods
 )
 from patent_mcp_server.util.errors import ApiError, is_error
 from patent_mcp_server.util.validation import validate_patent_number, validate_app_number
@@ -815,32 +815,66 @@ async def odp_search_applications(
     Returns:
         Normalized response with matching applications.
     """
-    params = {"start": offset, "rows": limit}
-
-    if query:
-        params["q"] = query
+    # ODP /applications/search is a POST endpoint that consumes a structured
+    # JSON body. Sending these as GET query-string params (the previous
+    # behaviour) made ODP silently ignore every filter and pagination value,
+    # returning an unfiltered, filing-date-descending page -- the root cause
+    # of the "search returns date-sorted nonsense" bug. Field names below are
+    # the dotted paths ODP actually indexes (verified against the live API).
+    filters: List[Dict[str, Any]] = []
     if application_number:
-        params["applicationNumberText"] = application_number
+        filters.append(
+            {"name": "applicationNumberText", "value": [application_number]}
+        )
     if patent_number:
-        params["patentNumber"] = patent_number
+        filters.append(
+            {"name": "applicationMetaData.patentNumber", "value": [patent_number]}
+        )
     if inventor_name:
-        params["inventorName"] = inventor_name
+        filters.append(
+            {
+                "name": "applicationMetaData.inventorBag.inventorNameText",
+                "value": [inventor_name],
+            }
+        )
     if assignee_name:
-        params["assigneeName"] = assignee_name
+        filters.append(
+            {
+                "name": "applicationMetaData.firstApplicantName",
+                "value": [assignee_name],
+            }
+        )
+
+    range_filters: List[Dict[str, Any]] = []
     if filing_date_from or filing_date_to:
-        date_range = f"{filing_date_from or '*'},{filing_date_to or '*'}"
-        params["appFilingDate"] = date_range
+        range_filters.append(
+            {
+                "field": "applicationMetaData.filingDate",
+                "valueFrom": filing_date_from or "1900-01-01",
+                "valueTo": filing_date_to or "9999-12-31",
+            }
+        )
 
-    query_string = api_client.build_query_string(params)
-    url = f"{config.API_BASE_URL}/api/v1/patent/applications/search?{query_string}"
+    body: Dict[str, Any] = {"pagination": {"offset": offset, "limit": limit}}
+    if query:
+        body["q"] = query
+    if filters:
+        body["filters"] = filters
+    if range_filters:
+        body["rangeFilters"] = range_filters
 
-    result = await api_client.make_request(url)
+    url = f"{config.API_BASE_URL}/api/v1/patent/applications/search"
+
+    result = await api_client.make_request(
+        url, method=HTTPMethods.POST, data=body
+    )
 
     if is_error(result):
         return result
 
-    # Upstream ODP search ignores the `rows` parameter and returns a fixed
-    # page (~25 records). Enforce the caller's `limit` by post-slicing.
+    # ODP honours `pagination.limit` in the POST body, so the bag should
+    # already be the right size. Slice defensively in case an upstream
+    # change or cached edge ever returns more than requested.
     if isinstance(result, dict) and isinstance(
         result.get("patentFileWrapperDataBag"), list
     ):
