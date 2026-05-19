@@ -253,6 +253,19 @@ class PpubsClient:
         if isinstance(counts_response, dict) and counts_response.get(Fields.ERROR, False):
             return counts_response
 
+        # The search endpoint's numFound/totalResults only reflect the
+        # returned page; the authoritative corpus match count lives solely
+        # in the /counts response. Capture it so total/has_more are correct
+        # and broad-query detection can work (issue #21).
+        true_total = None
+        try:
+            counts_numresults = counts_response.json().get("numResults")
+            if isinstance(counts_numresults, int):
+                true_total = counts_numresults
+        except Exception:
+            logger.debug("Could not parse /counts numResults; "
+                         "falling back to page count")
+
         # Execute search
         logger.info("Executing search query")
         search_url = f"{config.PPUBS_BASE_URL}/api/searches/searchWithBeFamily"
@@ -277,6 +290,11 @@ class PpubsClient:
                 message=error_obj.get(Fields.ERROR_MESSAGE, "Unknown error"),
                 error_code=error_obj.get(Fields.ERROR_CODE)
             )
+
+        # Replace the page-size echo with the authoritative match count.
+        if true_total is not None:
+            result["numFound"] = true_total
+            result["totalResults"] = true_total
 
         # Log search results for debugging
         logger.debug(f"Search results: {json.dumps(result, indent=2, default=str)}")

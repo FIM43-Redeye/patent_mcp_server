@@ -322,6 +322,46 @@ async def test_run_query_success(ppubs_client, mock_session_data):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_run_query_surfaces_true_count_from_counts(ppubs_client):
+    """run_query must report the authoritative /counts numResults as the
+    total, not the page-size numFound the search endpoint echoes back.
+
+    The PPUBS search response's numFound/totalResults only reflect the
+    returned page; the real corpus match count lives solely in the
+    /api/searches/counts response. Surfacing it is what makes total/
+    has_more correct and lets the broad-query warning fire (issue #21).
+    """
+    ppubs_client.case_id = "test-case-1"
+    ppubs_client.session_expires_at = datetime.now() + timedelta(minutes=30)
+
+    counts_response = MagicMock()
+    counts_response.status_code = 200
+    counts_response.get.return_value = False  # not an error dict
+    counts_response.json.return_value = {"numResults": 2904481}
+
+    search_response = MagicMock()
+    search_response.status_code = 200
+    search_response.get.return_value = False
+    search_response.json.return_value = {
+        "numFound": 3,
+        "totalResults": 3,
+        "patents": [{"guid": "US-1-A"}],
+    }
+
+    with patch.object(
+        ppubs_client, "make_request", new_callable=AsyncMock
+    ) as mock_request:
+        mock_request.side_effect = [counts_response, search_response]
+        result = await ppubs_client.run_query(
+            query="machine learning", sources=[Sources.GRANTED_PATENTS]
+        )
+
+    # The page echoed 3; the authoritative total is 2,904,481.
+    assert result["numFound"] == 2904481
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_run_query_creates_session_if_missing(ppubs_client, mock_session_data):
     """Test that run_query creates session if not exists."""
     assert ppubs_client.case_id is None

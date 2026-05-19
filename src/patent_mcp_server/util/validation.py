@@ -5,6 +5,7 @@ This module provides Pydantic models for validating input parameters
 to ensure data integrity and provide clear error messages.
 """
 
+import re
 from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 
@@ -111,6 +112,116 @@ def validate_patent_number(patent_number: str) -> str:
         return validated.patent_number
     except Exception as e:
         raise ValueError(f"Invalid patent number: {str(e)}")
+
+
+# Legacy PPUBS field codes used in the old slash-prefix form (e.g. "TTL/x").
+# That form is silently loose-matched by PPUBS today (issue #21), not errored,
+# so it must be rejected client-side with guidance toward the dot-suffix form.
+_LEGACY_SLASH_CODES = (
+    "TTL|TI|AB|ABST|ABTX|ABTL|DETD|SPEC|CLM|CLMS|IN|INV|AANM|AN|APN|"
+    "AS|ASNM|ASSG|PN|PA|CPC|CPCL|CCL|ICL|IPC|PD|AD|ISD|APD|FD|PRIR|KD|REIS"
+)
+_RE_QUOTED = re.compile(r'"[^"]*"')
+_RE_COLON_FIELD = re.compile(r"\b[A-Za-z][A-Za-z_]*\s*:")
+# `=` is valid in BRS date syntax (@pd>=20200101), so only flag `word=`
+# when the word is NOT preceded by an '@' date-field marker.
+_RE_EQUALS_FIELD = re.compile(r"(?<!@)\b[A-Za-z][A-Za-z_]*\s*=(?![=])")
+_RE_LEGACY_SLASH = re.compile(rf"\b(?:{_LEGACY_SLASH_CODES})\s*/", re.IGNORECASE)
+
+_BRS_HELP = (
+    "PPUBS uses BRS syntax: a term followed by a dot-suffix field code, "
+    "not 'field:value' / 'field=value' / 'FIELD/term'. Examples: "
+    "Microsoft.as. (assignee), \"neural network\".ti. (title), Smith.in. "
+    "(inventor), (\"9876543\").pn. (patent number), G06N3/08.cpc. (CPC). "
+    "Combine with AND / OR / NOT. Bare terms (machine learning) search all "
+    "fields. See the tool docstring for the full field-suffix list."
+)
+
+# Above this many hits, an unfielded query is almost certainly not doing
+# what the caller intended -- PPUBS loose-matched it and is returning the
+# newest grants first. Heuristic; non-fatal.
+_BROAD_QUERY_HIT_THRESHOLD = 50_000
+_RE_BRS_FIELD_SUFFIX = re.compile(r"\.\w{1,6}\.")
+_RE_BRS_OPERATOR = re.compile(
+    r"\b(AND|OR|NOT|ADJ\d*|NEAR\d*|SAME|WITH)\b", re.IGNORECASE
+)
+
+
+def validate_ppubs_brs_query(query: str) -> str:
+    """Reject unambiguously-non-BRS query syntax with actionable guidance.
+
+    PPUBS does not error on malformed BRS; it silently loose-matches it and
+    returns millions of date-sorted hits (issue #21). We cannot detect that
+    after the fact (the API gives no signal), so we reject the structured
+    mistakes an LLM/user most often makes -- Lucene `field:value`,
+    `field=value`, and the legacy `FIELD/term` slash-prefix -- before the
+    request is sent. Syntactically-valid queries (including broad bare-term
+    ones) are passed through unchanged; broad ones are flagged separately by
+    ppubs_broad_query_warning.
+
+    Args:
+        query: Raw user query string.
+
+    Returns:
+        The stripped query, if it is not obviously-non-BRS.
+
+    Raises:
+        ValueError: If the query uses a non-BRS syntax we can recognize.
+    """
+    q = query.strip()
+    if not q:
+        raise ValueError("Query cannot be empty or whitespace only")
+
+    # Ignore anything inside double quotes (phrases may legitimately contain
+    # ':' '=' '/'); only the query structure outside quotes is judged.
+    outside = _RE_QUOTED.sub(" ", q)
+
+    if _RE_LEGACY_SLASH.search(outside):
+        raise ValueError(
+            "Query uses the legacy slash-prefix field form (e.g. 'TTL/...'), "
+            f"which PPUBS no longer honors. {_BRS_HELP}"
+        )
+    if _RE_COLON_FIELD.search(outside):
+        raise ValueError(
+            "Query uses 'field:value' syntax, which PPUBS does not support "
+            f"(it is silently ignored). {_BRS_HELP}"
+        )
+    if _RE_EQUALS_FIELD.search(outside):
+        raise ValueError(
+            "Query uses 'field=value' syntax, which PPUBS does not support "
+            f"(it is silently ignored). {_BRS_HELP}"
+        )
+    return q
+
+
+def ppubs_broad_query_warning(query: str, total: Optional[int]) -> Optional[str]:
+    """Non-fatal warning when an unfielded query matched an implausible number.
+
+    A bare query with no field suffix and no boolean operator that matches
+    tens of thousands of records was almost certainly loose-matched; PPUBS
+    returns those newest-first, so the top results look like "the latest
+    patents" regardless of intent (issue #21). Fielded or operator-bearing
+    queries, and small result sets, are trusted and return None.
+
+    Args:
+        query: The (validated) query string.
+        total: Total hit count reported by PPUBS (numFound), or None.
+
+    Returns:
+        A warning string, or None if the query/result looks intentional.
+    """
+    if not total or total < _BROAD_QUERY_HIT_THRESHOLD:
+        return None
+    if _RE_BRS_FIELD_SUFFIX.search(query) or _RE_BRS_OPERATOR.search(query):
+        return None
+    return (
+        f"Query {query!r} has no BRS field qualifier and matched "
+        f"{total:,} records; PPUBS returns these newest-first, so the "
+        "results may be the latest grants rather than what you intended. "
+        "For a targeted search use BRS dot-suffix syntax, e.g. "
+        f'"{query}".ti. (title), .ab. (abstract), .clm. (claims), '
+        ".in. (inventor), .as. (assignee). See the tool docstring."
+    )
 
 
 def validate_app_number(app_num: str) -> str:

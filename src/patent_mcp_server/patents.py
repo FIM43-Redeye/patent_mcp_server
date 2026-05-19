@@ -28,7 +28,12 @@ from patent_mcp_server.constants import (
     Sources, Fields, Defaults, PatentsViewEndpoints, HTTPMethods
 )
 from patent_mcp_server.util.errors import ApiError, is_error
-from patent_mcp_server.util.validation import validate_patent_number, validate_app_number
+from patent_mcp_server.util.validation import (
+    validate_patent_number,
+    validate_app_number,
+    validate_ppubs_brs_query,
+    ppubs_broad_query_warning,
+)
 from patent_mcp_server.util.response import (
     ResponseEnvelope, check_and_truncate, estimate_tokens
 )
@@ -458,6 +463,11 @@ async def ppubs_search_patents(
         Normalized response with patent results including GUID, title,
         abstract, dates, inventors, and classification codes.
     """
+    try:
+        query = validate_ppubs_brs_query(query)
+    except ValueError as e:
+        return ApiError.validation_error(str(e), "query")
+
     result = await ppubs_client.run_query(
         query=query,
         start=offset,
@@ -469,8 +479,13 @@ async def ppubs_search_patents(
     if is_error(result):
         return result
 
-    response = ResponseEnvelope.from_ppubs(result, offset, limit)
-    return check_and_truncate(response)
+    response = check_and_truncate(
+        ResponseEnvelope.from_ppubs(result, offset, limit)
+    )
+    warning = ppubs_broad_query_warning(query, response.get("total"))
+    if warning:
+        response["warning"] = warning
+    return response
 
 
 @mcp.tool()
@@ -494,6 +509,11 @@ async def ppubs_search_applications(
     Returns:
         Normalized response with application results.
     """
+    try:
+        query = validate_ppubs_brs_query(query)
+    except ValueError as e:
+        return ApiError.validation_error(str(e), "query")
+
     result = await ppubs_client.run_query(
         query=query,
         start=offset,
@@ -505,8 +525,13 @@ async def ppubs_search_applications(
     if is_error(result):
         return result
 
-    response = ResponseEnvelope.from_ppubs(result, offset, limit)
-    return check_and_truncate(response)
+    response = check_and_truncate(
+        ResponseEnvelope.from_ppubs(result, offset, limit)
+    )
+    warning = ppubs_broad_query_warning(query, response.get("total"))
+    if warning:
+        response["warning"] = warning
+    return response
 
 
 @mcp.tool()
